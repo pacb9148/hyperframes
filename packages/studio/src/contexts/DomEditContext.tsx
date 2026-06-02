@@ -65,6 +65,11 @@ export function DomEditProvider({
     handleGsapUpdateFromProperty,
     handleGsapAddFromProperty,
     handleGsapRemoveFromProperty,
+    handleGsapAddKeyframe,
+    handleGsapRemoveKeyframe,
+    handleGsapConvertToKeyframes,
+    handleGsapRemoveAllKeyframes,
+    handleResetSelectedElementKeyframes,
   },
   children,
 }: {
@@ -125,6 +130,11 @@ export function DomEditProvider({
       handleGsapUpdateFromProperty,
       handleGsapAddFromProperty,
       handleGsapRemoveFromProperty,
+      handleGsapAddKeyframe,
+      handleGsapRemoveKeyframe,
+      handleGsapConvertToKeyframes,
+      handleGsapRemoveAllKeyframes,
+      handleResetSelectedElementKeyframes,
     }),
     [
       domEditSelection,
@@ -179,6 +189,11 @@ export function DomEditProvider({
       handleGsapUpdateFromProperty,
       handleGsapAddFromProperty,
       handleGsapRemoveFromProperty,
+      handleGsapAddKeyframe,
+      handleGsapRemoveKeyframe,
+      handleGsapConvertToKeyframes,
+      handleGsapRemoveAllKeyframes,
+      handleResetSelectedElementKeyframes,
     ],
   );
   return <DomEditContext value={stable}>{children}</DomEditContext>;

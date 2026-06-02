@@ -3,6 +3,8 @@ import type { ParsedGsap } from "@hyperframes/core/gsap-parser";
 import type { DomEditSelection } from "../components/editor/domEditingTypes";
 import type { EditHistoryKind } from "../utils/editHistory";
 import { applySoftReload } from "../utils/gsapSoftReload";
+import { executeOptimistic } from "../utils/optimisticUpdate";
+import { usePlayerStore, type KeyframeCacheEntry } from "../player/store/playerStore";
 
 const PROPERTY_DEFAULTS: Record<string, number> = {
   opacity: 1,
@@ -70,6 +72,27 @@ async function mutateGsapScript(
   }
 }
 
+function buildCacheKey(sourceFile: string, elementId: string): string {
+  return `${sourceFile}#${elementId}`;
+}
+
+function readKeyframeSnapshot(
+  sourceFile: string,
+  elementId: string | null | undefined,
+): KeyframeCacheEntry | undefined {
+  if (!elementId) return undefined;
+  return usePlayerStore.getState().keyframeCache.get(buildCacheKey(sourceFile, elementId));
+}
+
+function writeKeyframeCache(
+  sourceFile: string,
+  elementId: string | null | undefined,
+  data: KeyframeCacheEntry | undefined,
+): void {
+  if (!elementId) return;
+  usePlayerStore.getState().setKeyframeCache(buildCacheKey(sourceFile, elementId), data);
+}
+
 interface GsapScriptCommitsParams {
   projectIdRef: React.MutableRefObject<string | null>;
   activeCompPath: string | null;
@@ -113,7 +136,13 @@ export function useGsapScriptCommits({
     async (
       selection: DomEditSelection,
       mutation: Record<string, unknown>,
-      options: { label: string; coalesceKey?: string; softReload?: boolean },
+      options: {
+        label: string;
+        coalesceKey?: string;
+        softReload?: boolean;
+        skipReload?: boolean;
+        beforeReload?: () => void;
+      },
     ) => {
       const pid = projectIdRef.current;
       if (!pid) return;
@@ -134,6 +163,10 @@ export function useGsapScriptCommits({
       }
 
       onCacheInvalidate();
+
+      if (options.skipReload) return;
+
+      options.beforeReload?.();
 
       if (options.softReload && result.scriptText) {
         if (!applySoftReload(previewIframeRef.current, result.scriptText)) {
@@ -353,7 +386,114 @@ export function useGsapScriptCommits({
     [commitMutation],
   );
 
+  const addKeyframe = useCallback(
+    (
+      selection: DomEditSelection,
+      animationId: string,
+      percentage: number,
+      property: string,
+      value: number | string,
+    ) => {
+      const sf = selection.sourceFile || activeCompPath || "index.html";
+      const elementId = selection.id;
+      void executeOptimistic<KeyframeCacheEntry | undefined>({
+        apply: () => {
+          const prev = readKeyframeSnapshot(sf, elementId);
+          if (prev) {
+            const newKeyframes = [
+              ...prev.keyframes,
+              { percentage, properties: { [property]: value } },
+            ].sort((a, b) => a.percentage - b.percentage);
+            writeKeyframeCache(sf, elementId, { ...prev, keyframes: newKeyframes });
+          }
+          return prev;
+        },
+        persist: () =>
+          commitMutation(
+            selection,
+            { type: "add-keyframe", animationId, percentage, properties: { [property]: value } },
+            { label: `Add keyframe at ${percentage}%`, softReload: true },
+          ),
+        rollback: (prev) => {
+          writeKeyframeCache(sf, elementId, prev);
+        },
+      });
+    },
+    [commitMutation, activeCompPath],
+  );
+
+  const removeKeyframe = useCallback(
+    (selection: DomEditSelection, animationId: string, percentage: number) => {
+      const sf = selection.sourceFile || activeCompPath || "index.html";
+      const elementId = selection.id;
+      void executeOptimistic<KeyframeCacheEntry | undefined>({
+        apply: () => {
+          const prev = readKeyframeSnapshot(sf, elementId);
+          if (prev) {
+            const newKeyframes = prev.keyframes.filter((kf) => kf.percentage !== percentage);
+            writeKeyframeCache(sf, elementId, { ...prev, keyframes: newKeyframes });
+          }
+          return prev;
+        },
+        persist: () =>
+          commitMutation(
+            selection,
+            { type: "remove-keyframe", animationId, percentage },
+            { label: `Remove keyframe at ${percentage}%`, softReload: true },
+          ),
+        rollback: (prev) => {
+          writeKeyframeCache(sf, elementId, prev);
+        },
+      });
+    },
+    [commitMutation, activeCompPath],
+  );
+
+  const convertToKeyframes = useCallback(
+    (selection: DomEditSelection, animationId: string) => {
+      const sf = selection.sourceFile || activeCompPath || "index.html";
+      const elementId = selection.id;
+      void executeOptimistic<KeyframeCacheEntry | undefined>({
+        apply: () => {
+          const prev = readKeyframeSnapshot(sf, elementId);
+          if (!prev) {
+            writeKeyframeCache(sf, elementId, {
+              format: "percentage",
+              keyframes: [
+                { percentage: 0, properties: {} },
+                { percentage: 100, properties: {} },
+              ],
+            });
+          }
+          return prev;
+        },
+        persist: () =>
+          commitMutation(
+            selection,
+            { type: "convert-to-keyframes", animationId },
+            { label: "Convert to keyframes" },
+          ),
+        rollback: (prev) => {
+          writeKeyframeCache(sf, elementId, prev);
+        },
+      });
+    },
+    [commitMutation, activeCompPath],
+  );
+
+  const removeAllKeyframes = useCallback(
+    (selection: DomEditSelection, animationId: string) => {
+      void commitMutation(
+        selection,
+        { type: "remove-all-keyframes", animationId },
+        { label: "Remove all keyframes", softReload: true },
+      );
+    },
+    [commitMutation],
+  );
+
   return {
+    commitMutation,
     updateGsapProperty,
     updateGsapMeta,
     deleteGsapAnimation,
@@ -363,5 +503,9 @@ export function useGsapScriptCommits({
     updateGsapFromProperty,
     addGsapFromProperty,
     removeGsapFromProperty,
+    addKeyframe,
+    removeKeyframe,
+    convertToKeyframes,
+    removeAllKeyframes,
   };
 }
